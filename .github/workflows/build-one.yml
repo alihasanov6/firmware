@@ -1,5 +1,4 @@
-
-name: XM530 XM713 driver probe
+name: XM530 XM713 factory driver probe
 
 on:
   workflow_dispatch:
@@ -9,75 +8,86 @@ permissions:
 
 jobs:
   extract:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y unzip squashfs-tools cramfsprogs file kmod
+          sudo apt-get install -y unzip p7zip-full squashfs-tools file kmod binutils
 
       - name: Download factory firmware
+        shell: bash
         run: |
-          mkdir -p work
-          curl -fL 'https://download.xm030.cn/d/MDAwMDEzOTA=' -o work/factory.zip
-          unzip -q work/factory.zip -d work/outer
-          BIN=$(find work/outer -type f -name '*.bin' | head -n 1)
-          test -n "$BIN"
-          mkdir -p work/inner
-          unzip -q "$BIN" -d work/inner
-          find work/inner -maxdepth 1 -type f -printf '%f %s bytes\n'
+          set -euxo pipefail
+          mkdir -p work/outer work/inner work/extracted work/report
+          curl -k -fL --retry 3 'https://download.xm030.cn/d/MDAwMDEzOTA=' -o work/factory-download
+          unzip -t work/factory-download
+          file work/factory-download
+          unzip -o work/factory-download -d work/outer
+          INNER="$(find work/outer -type f | head -n 1)"
+          test -n "$INNER"
+          7z x "$INNER" -owork/inner
+          find work/inner -maxdepth 2 -type f -printf '%p %s bytes\n'
 
-      - name: Extract factory filesystems
+      - name: Extract vendor filesystems
+        shell: bash
         run: |
-          set -e
-          mkdir -p work/extracted
-          cd work/inner
-
-          for name in user-x.cramfs.img romfs-x.cramfs.img custom-x.cramfs.img; do
-            if [ -f "$name" ]; then
-              dd if="$name" of="../${name}.payload" bs=1 skip=64 status=none
-            fi
+          set -u
+          for f in work/inner/user-x.cramfs.img work/inner/romfs-x.cramfs.img work/inner/custom-x.cramfs.img; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f" .img)"
+            out="work/extracted/$base"
+            mkdir -p "$out"
+            dd if="$f" of="work/$base.fs" bs=1 skip=64 status=none
+            kind="$(file -b "work/$base.fs")"
+            echo "$f -> $kind"
+            case "$kind" in
+              *Squashfs*)
+                unsquashfs -no-progress -d "$out" "work/$base.fs" || echo "WARNING: SquashFS extraction failed: $f"
+                ;;
+              *cramfs*|*CramFS*|*ROMFS*)
+                sudo modprobe cramfs 2>/dev/null || true
+                if sudo mount -t cramfs -o loop,ro "work/$base.fs" "$out" 2>/dev/null; then
+                  sudo cp -a "$out/." "work/extracted/$base/"
+                  sudo umount "$out"
+                else
+                  echo "WARNING: CramFS mount unavailable for $f"
+                fi
+                ;;
+              *)
+                echo "Unknown filesystem: $kind"
+                ;;
+            esac
           done
 
-          unsquashfs -no-progress -d ../extracted/user user-x.cramfs.img.payload
-
-          for name in romfs-x.cramfs.img custom-x.cramfs.img; do
-            if [ -f "../${name}.payload" ]; then
-              mkdir -p "../extracted/${name%.img}"
-              cramfsck -x "../extracted/${name%.img}" "../${name}.payload" || true
-            fi
-          done
-
-      - name: Inspect XM713 drivers
+      - name: Inventory driver files
+        shell: bash
         run: |
+          set -u
           {
-            echo "=== Firmware description ==="
-            cat work/inner/InstallDesc || true
+            echo '=== FACTORY DESCRIPTION ==='
+            cat work/inner/InstallDesc 2>/dev/null || true
+            echo
+            echo '=== MATCHING FILES ==='
+            find work/extracted -type f | grep -Ei '(xm713|xm713g|atbm|wlan|wifi|\.ko$|\.fw$|\.bin$)' || true
+            echo
+            echo '=== MODULE METADATA ==='
+            while IFS= read -r m; do
+              echo "--- $m"
+              file "$m"
+              modinfo "$m" 2>&1 | grep -E '^(filename|name|vermagic|depends|firmware|alias):' || true
+              strings "$m" | grep -Ei -m 12 'xm713|xm713g|atbm|vermagic|3\.10\.' || true
+            done < <(find work/extracted -type f -name '*.ko')
+          } | tee work/report/xm713-inventory.txt
+          find work/extracted -type f \( -name '*.ko' -o -iname '*xm713*' -o -iname '*atbm*' -o -iname '*.fw' \) -exec cp --parents '{}' work/report/ \; 2>/dev/null || true
 
-            echo "=== Kernel version strings ==="
-            strings work/inner/uImage.img | grep -E 'Linux version|3\.10\.' | head -20 || true
-
-            echo "=== Driver and firmware files ==="
-            find work/extracted -type f \
-              \( -name '*.ko' -o -iname '*xm713*' -o -iname '*atbm*' -o -iname '*wlan*' \) \
-              -print
-
-            echo "=== Module information ==="
-            find work/extracted -type f -name '*.ko' -print0 |
-            while IFS= read -r -d '' module; do
-              echo "--- $module"
-              file "$module"
-              modinfo "$module" 2>&1 | grep -E '^(name|vermagic|depends|firmware):' || true
-            done
-          } | tee work/xm713-report.txt
-
-      - name: Upload diagnostic files
-        if: always()
+      - name: Upload analysis
         uses: actions/upload-artifact@v4
         with:
           name: xm530-xm713-factory-analysis
           path: |
-            work/xm713-report.txt
-            work/extracted/
+            work/report/
             work/inner/InstallDesc
-          if-no-files-found: warn
+            work/inner/uImage.img
+          if-no-files-found: error
+          retention-days: 14

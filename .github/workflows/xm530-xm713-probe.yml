@@ -14,18 +14,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y unzip p7zip-full squashfs-tools file kmod binutils
+
       - name: Download factory firmware
         shell: bash
         run: |
           set -euxo pipefail
           mkdir -p work/outer work/inner work/extracted work/report
-          curl -fL --retry 3 'https://download.xm030.cn/d/MDAwMDEzOTA=' -o work/factory-download
+          curl -k -fL --retry 3 'https://download.xm030.cn/d/MDAwMDEzOTA=' -o work/factory-download
+          unzip -t work/factory-download
           file work/factory-download
           unzip -o work/factory-download -d work/outer
           INNER="$(find work/outer -type f | head -n 1)"
           test -n "$INNER"
           7z x "$INNER" -owork/inner
           find work/inner -maxdepth 2 -type f -printf '%p %s bytes\n'
+
       - name: Extract vendor filesystems
         shell: bash
         run: |
@@ -56,6 +59,7 @@ jobs:
                 ;;
             esac
           done
+
       - name: Inventory driver files
         shell: bash
         run: |
@@ -76,6 +80,7 @@ jobs:
             done < <(find work/extracted -type f -name '*.ko')
           } | tee work/report/xm713-inventory.txt
           find work/extracted -type f \( -name '*.ko' -o -iname '*xm713*' -o -iname '*atbm*' -o -iname '*.fw' \) -exec cp --parents '{}' work/report/ \; 2>/dev/null || true
+
       - name: Upload analysis
         uses: actions/upload-artifact@v4
         with:

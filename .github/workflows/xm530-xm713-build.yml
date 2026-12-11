@@ -1,0 +1,52 @@
+
+name: XM530 Lite with XM713 Wi-Fi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-xm530:
+    name: Build XM530 Lite
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            automake autotools-dev bc build-essential cpio \
+            curl file fzf git libncurses-dev libtool lzop \
+            make rsync unzip wget libssl-dev python3 python3-pip
+
+      - name: Build XM530 Lite firmware
+        run: |
+          set -e
+          echo "=== Building only XM530 Lite ==="
+          echo "=== Checking XM713 driver files ==="
+          ls -lh drivers/xm713/xm713.ko
+          ls -lh drivers/xm713/compat.ko
+          ls -lh drivers/xm713/cfg80211.ko
+          ls -lh drivers/xm713/wifi_pdn.ko
+          make BOARD=xm530_lite
+
+      - name: Verify firmware images
+        run: |
+          set -e
+          echo "=== Firmware output ==="
+          find output/images -maxdepth 1 -type f -name 'openipc*' -exec ls -lh {} \;
+          find output/images -maxdepth 1 -type f -name 'openipc*.tgz' | grep .
+
+      - name: Upload XM530 firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: XM530-Lite-XM713-Firmware
+          path: output/images/openipc*.tgz
+          if-no-files-found: error
+          retention-days: 14

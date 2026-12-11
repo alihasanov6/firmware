@@ -1,27 +1,48 @@
-# XM530 USB Wi-Fi: XM713
-# atbm603x-xm530 оставлен как совместимое старое имя профиля.
-if [ "$1" = "xm713" ] || [ "$1" = "atbm603x-xm530" ]; then
-    modprobe dwc_common_port_lib || exit 1
-    modprobe dwc_otg || exit 1
-    modprobe wifi_pdn value=96 || exit 1
-    modprobe compat || exit 1
-    modprobe cfg80211 || exit 1
-    modprobe xm713 || exit 1
 
-    # На этой камере XM713 создаёт eth2.
-    # OpenIPC ожидает интерфейс wlan0.
-    i=0
-    while [ ! -e /sys/class/net/wlan0 ] && \
-          [ ! -e /sys/class/net/eth2 ] && [ "$i" -lt 10 ]; do
-        sleep 1
-        i=$((i + 1))
-    done
+#!/bin/sh
 
-    if [ ! -e /sys/class/net/wlan0 ] && [ -e /sys/class/net/eth2 ]; then
-        ip link set dev eth2 down || exit 1
-        ip link set dev eth2 name wlan0 || exit 1
-    fi
+# XM530 + USB Wi-Fi XM713
+# Рабочий USB ID адаптера: f000:6700
+# Драйвер создаёт eth2, OpenIPC ожидает wlan0.
 
-    [ -e /sys/class/net/wlan0 ]
-    exit $?
+case "$1" in
+    xm713|atbm603x-xm530|atbm603x-xm530-xm713)
+        ;;
+
+    *)
+        echo "Unsupported USB Wi-Fi profile: $1"
+        exit 1
+        ;;
+esac
+
+modprobe dwc_common_port_lib || exit 1
+modprobe dwc_otg || exit 1
+
+modprobe wifi_pdn value=96 || exit 1
+modprobe compat || exit 1
+modprobe cfg80211 || exit 1
+modprobe xm713 || exit 1
+
+# Ждём появления сетевого интерфейса адаптера.
+i=0
+while [ ! -e /sys/class/net/wlan0 ] && \
+      [ ! -e /sys/class/net/eth2 ] && [ "$i" -lt 15 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+
+# XM713 на этой камере создаёт eth2.
+# Переименовываем его в wlan0 для штатной сети OpenIPC.
+if [ ! -e /sys/class/net/wlan0 ] && [ -e /sys/class/net/eth2 ]; then
+    ip link set dev eth2 down || exit 1
+    ip link set dev eth2 name wlan0 || exit 1
 fi
+
+if [ -e /sys/class/net/wlan0 ]; then
+    echo "XM713 Wi-Fi initialized: wlan0"
+    exit 0
+fi
+
+echo "XM713 Wi-Fi interface was not created"
+exit 1
+
